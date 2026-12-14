@@ -1,0 +1,92 @@
+rules_version = '2';
+
+// FINAL rules (Batch 6, cloud-only face templates).
+// Publish in Firebase console -> Firestore Database -> Rules -> Publish.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+    function myUser() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+    function isAdmin() {
+      return signedIn() && myUser().data.role == 'admin';
+    }
+    function isTeacher() {
+      return signedIn() && myUser().data.role == 'teacher';
+    }
+
+    // users/{uid}
+    // The very first admin profile is created by you in the console (see BATCH5_README.md).
+    match /users/{uid} {
+      allow read: if signedIn() && (
+        request.auth.uid == uid ||
+        isAdmin() ||
+        (isTeacher() && resource.data.role == 'student')
+      );
+      allow create: if isAdmin();
+      // Admin can edit anything; a user may only flip their own mustChangePassword to false.
+      allow update: if isAdmin() || (
+        signedIn() && request.auth.uid == uid &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['mustChangePassword']) &&
+        request.resource.data.mustChangePassword == false
+      );
+      allow delete: if isAdmin();
+    }
+
+    // face_templates/{studentUid}  (the ONLY place teachers read faces from)
+    // Read: admins and teachers (students never need them). Write: admins only.
+    match /face_templates/{studentUid} {
+      allow read: if isAdmin() || isTeacher();
+      allow create, update: if isAdmin() &&
+        request.resource.data.keys().hasOnly(['embedding', 'dim', 'updatedAt']) &&
+        request.resource.data.embedding is list &&
+        request.resource.data.embedding.size() > 0 &&
+        request.resource.data.updatedAt == request.time;
+      allow delete: if isAdmin();
+    }
+
+    // classrooms/{classId}
+    match /classrooms/{classId} {
+      allow read: if signedIn() && (
+        isAdmin() ||
+        resource.data.teacherUid == request.auth.uid ||
+        request.auth.uid in resource.data.studentIds
+      );
+      allow create: if isTeacher() && request.resource.data.teacherUid == request.auth.uid;
+      allow update: if signedIn() &&
+        resource.data.teacherUid == request.auth.uid &&
+        request.resource.data.teacherUid == resource.data.teacherUid;
+      allow delete: if signedIn() && resource.data.teacherUid == request.auth.uid;
+    }
+
+    // sessions/{sessionId}
+    // Readable by any signed-in user (students need it to show MISSED sessions; a session holds
+    // only ids and timestamps). Only the owning teacher can end it.
+    match /sessions/{sessionId} {
+      allow read: if signedIn();
+      allow create: if isTeacher() && request.resource.data.teacherUid == request.auth.uid;
+      allow update: if signedIn() &&
+        resource.data.teacherUid == request.auth.uid &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['endedAt']);
+      allow delete: if isAdmin();
+    }
+
+    // attendance/{recordId}  (create-only; recordId = sessionId_studentUid, so one per student per session)
+    match /attendance/{recordId} {
+      allow read: if signedIn() && (
+        isAdmin() || isTeacher() || resource.data.studentUid == request.auth.uid
+      );
+      allow create: if isTeacher() &&
+        request.resource.data.keys().hasOnly(['sessionId', 'classId', 'studentUid', 'markedBy', 'timestamp']) &&
+        request.resource.data.markedBy in ['auto', 'manual'] &&
+        recordId == request.resource.data.sessionId + '_' + request.resource.data.studentUid &&
+        request.resource.data.timestamp == request.time &&
+        get(/databases/$(database)/documents/sessions/$(request.resource.data.sessionId)).data.teacherUid == request.auth.uid;
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
+  }
+}

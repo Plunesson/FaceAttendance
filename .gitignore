@@ -1,0 +1,15 @@
+*.iml
+.gradle/
+/local.properties
+/.idea/
+.DS_Store
+/build/
+/app/build/
+/captures
+.externalNativeBuild
+.cxx
+_backup*
+_batch*_backup/
+_errorcodes_backup/
+# Firebase config contains your project's keys; commit only if you accept that
+app/google-services.json
